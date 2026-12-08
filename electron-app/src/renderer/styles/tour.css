@@ -96,10 +96,11 @@
 .tour-btn-skip:hover { color: var(--text-secondary, #8b949e); }
 
 .tour-btn-prev {
-  background: var(--bg-overlay, #21262d);
-  color: var(--text-secondary, #8b949e);
+  background: var(--bg-inset);
+  color: var(--text-primary);
+  border: 1px solid var(--border-muted);
 }
-.tour-btn-prev:hover { background: var(--border-default, #30363d); }
+.tour-btn-prev:hover { background: var(--bg-canvas); border-color: var(--border-default); }
 
 .tour-btn-next {
   background: var(--accent, #f0883e);

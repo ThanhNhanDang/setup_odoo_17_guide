@@ -36,6 +36,7 @@ app.commandLine.appendSwitch('disable-features', 'WidgetLayering');
 let mainWindow: BrowserWindow | null = null;
 let tray: Tray | null = null;
 let isQuitting = false;
+let servicesStopped = false;
 let nginxCheckInterval: ReturnType<typeof setInterval> | null = null;
 
 function getIconPath(): string {
@@ -234,18 +235,68 @@ async function autoStartNginx(): Promise<void> {
       }
     } catch { /* non-critical */ }
 
-    // Check if already running (port 443)
-    const { runCmd } = require('./utils/shell');
-    const { output } = await runCmd('netstat -ano | findstr ":443.*LISTEN"');
-    if (output.trim().length > 0) return; // already running
+    // Self-heal: if exactly one master is already up AND serving 443, leave it.
+    // Any other state (zero, duplicates, or a single master not bound to 443)
+    // routes through startNginx, which collapses duplicates and starts one.
+    const { getNginxExe, nginxPidsByPath } = require('./utils/nginx');
+    const pids: string[] = await nginxPidsByPath(getNginxExe(nginxBaseDir));
+    if (pids.length === 1) {
+      const { runCmd } = require('./utils/shell');
+      const { output } = await runCmd('netstat -ano | findstr ":443.*LISTEN"');
+      if (output.trim().length > 0) return; // healthy single master, nothing to do
+    }
 
-    // Start Nginx silently (no logger needed — just ensure it runs)
-    const { LoggerService } = require('./services/logger');
+    // Start / collapse-to-one silently (no logger needed — just ensure it runs)
     const silentLogger = { log: () => {} } as any;
     await startNginx(nginxBaseDir, silentLogger);
   } catch {
     // Ignore — non-critical
   }
+}
+
+/**
+ * Stop everything this app spawned, so quitting actually frees resources.
+ * - Stops the shared Nginx reverse proxy (force-kills stale masters).
+ * - Kills every Odoo dev server (python.exe running odoo-bin).
+ * PostgreSQL is intentionally left alone: it runs as a Windows service /
+ * detached cluster and must not be torn down abruptly (data safety).
+ * Gated by user setting `stopServicesOnQuit` (default: true).
+ */
+async function stopAllServices(): Promise<void> {
+  // Respect opt-out
+  try {
+    const settingsFile = path.join(app.getPath('userData'), 'user-settings.json');
+    if (fs.existsSync(settingsFile)) {
+      const raw = JSON.parse(fs.readFileSync(settingsFile, 'utf8'));
+      if (raw.stopServicesOnQuit === false) return;
+    }
+  } catch { /* default to stopping */ }
+
+  // 1) Stop the shared Nginx proxy (single instance across all versions)
+  try {
+    const { getDefaultBaseDir } = require('./services/config');
+    const { ALL_VERSIONS } = require('./services/odoo-versions');
+    const { isNginxInstalled, findNginxAcrossBaseDirs, stopNginx } = require('./utils/nginx');
+    const allBaseDirs = ALL_VERSIONS.map((v: string) => getDefaultBaseDir(v));
+    let nginxBaseDir: string | null = allBaseDirs.find((d: string) => isNginxInstalled(d)) || null;
+    if (!nginxBaseDir) nginxBaseDir = findNginxAcrossBaseDirs(allBaseDirs);
+    if (nginxBaseDir) {
+      const silentLogger = { log: () => {} } as any;
+      await stopNginx(nginxBaseDir, silentLogger);
+    }
+  } catch { /* non-critical */ }
+
+  // 2) Kill every Odoo dev server (python.exe running odoo-bin). cmd.exe-safe:
+  //    outer double quotes + single quotes inside only.
+  try {
+    const { runCmd } = require('./utils/shell');
+    await runCmd(
+      `powershell -NoProfile -Command "Get-CimInstance Win32_Process | ` +
+      `Where-Object { ($_.Name -eq 'python.exe' -or $_.Name -eq 'pythonw.exe') -and ` +
+      `$_.CommandLine -like '*odoo-bin*' } | ` +
+      `ForEach-Object { taskkill /F /T /PID $_.ProcessId }"`
+    );
+  } catch { /* non-critical */ }
 }
 
 function registerUpdateHandlers(win: BrowserWindow, updater: UpdaterService): void {
@@ -290,9 +341,7 @@ if (!gotTheLock) {
   });
 
   // Cleanup partial downloads on quit
-  app.on('before-quit', () => {
-    isQuitting = true;
-    stopTelemetry();
+  function cleanupPartialDownloads(): void {
     const { DEFAULT_BASE_DIR } = require('./services/config');
     const partialFiles = [
       'vscode-installer.exe', 'git-installer.exe',
@@ -309,6 +358,21 @@ if (!gotTheLock) {
           }
         }
       } catch { /* ignore cleanup errors */ }
+    }
+  }
+
+  app.on('before-quit', (e) => {
+    isQuitting = true;
+    if (nginxCheckInterval) { clearInterval(nginxCheckInterval); nginxCheckInterval = null; }
+    stopTelemetry();
+    cleanupPartialDownloads();
+
+    // Stop spawned services (Nginx + Odoo) so quitting actually frees resources.
+    // These need async shell calls, so defer the real quit until cleanup finishes.
+    if (!servicesStopped) {
+      e.preventDefault();
+      servicesStopped = true;
+      stopAllServices().finally(() => app.quit());
     }
   });
 

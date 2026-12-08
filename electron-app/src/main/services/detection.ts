@@ -259,44 +259,89 @@ export function findVSCode(): string | null {
 }
 
 /**
- * Find Google Antigravity IDE installation. Returns path to Antigravity.exe or null.
- * Antigravity is a VS Code fork — install layout mirrors VS Code's per-user installer.
- * Checks: PATH (antigravity --version), standard install locations, Start Menu shortcuts.
+ * Find Google Antigravity IDE installation. Returns absolute path to the IDE .exe or null.
+ *
+ * Since Antigravity 2.0, Google split the product:
+ *   - "Antigravity"      → Agent chat app (legacy Antigravity.exe is now the agent)
+ *   - "Antigravity IDE"  → Separate IDE product (VS Code fork) — what we actually want
+ *
+ * Strategy: probe the new IDE product first (folder names AntigravityIDE / "Antigravity IDE",
+ * exe matching /antigravity.*\.exe/i excluding Uninstall*), then fall back to the legacy
+ * Antigravity\Antigravity.exe location so users who haven't updated yet still work.
  */
 export function findAntigravity(): string | null {
-  // Check if 'antigravity' is in PATH
-  try {
-    const output = execFileSync('cmd.exe', ['/c', 'antigravity --version'], {
-      timeout: 5000,
-      windowsHide: true,
-      encoding: 'utf8',
-      stdio: ['pipe', 'pipe', 'pipe'],
-    });
-    const ver = output.trim().split('\n')[0]?.trim();
-    if (ver && /^\d+\.\d+/.test(ver)) return 'antigravity';
-  } catch { /* not in PATH */ }
-
-  // Check standard install locations (VS Code-style)
   const localAppData = process.env.LOCALAPPDATA || '';
   const programFiles = process.env['ProgramFiles'] || 'C:\\Program Files';
-  const candidates = [
-    path.join(localAppData, 'Programs', 'Antigravity', 'Antigravity.exe'),
-    path.join(localAppData, 'Programs', 'antigravity', 'Antigravity.exe'),
-    path.join(localAppData, 'Programs', 'Google Antigravity', 'Antigravity.exe'),
-    path.join(programFiles, 'Antigravity', 'Antigravity.exe'),
-    path.join(programFiles, 'Google Antigravity', 'Antigravity.exe'),
-    'C:\\Program Files\\Antigravity\\Antigravity.exe',
-    'C:\\Program Files (x86)\\Antigravity\\Antigravity.exe',
+  const programFilesX86 = process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)';
+
+  // Find an Antigravity-IDE-style .exe inside a given folder.
+  // Accepts AntigravityIDE.exe, "Antigravity IDE.exe", Antigravity.exe (legacy),
+  // but rejects Uninstall*.exe and other helpers.
+  const findIdeExeInFolder = (folder: string): string | null => {
+    try {
+      if (!fs.existsSync(folder)) return null;
+      const entries = fs.readdirSync(folder, { withFileTypes: true });
+      for (const entry of entries) {
+        if (!entry.isFile()) continue;
+        const name = entry.name;
+        if (!/\.exe$/i.test(name)) continue;
+        if (/^unins|uninstall|update|elevate|helper/i.test(name)) continue;
+        if (/antigravity/i.test(name)) {
+          const full = path.join(folder, name);
+          if (fs.existsSync(full)) return full;
+        }
+      }
+    } catch { /* folder not accessible */ }
+    return null;
+  };
+
+  // 1) Probe IDE-product folders FIRST (new split product layout)
+  const ideFolderCandidates = [
+    path.join(localAppData, 'Programs', 'AntigravityIDE'),
+    path.join(localAppData, 'Programs', 'Antigravity IDE'),
+    path.join(localAppData, 'Programs', 'Google AntigravityIDE'),
+    path.join(localAppData, 'Programs', 'Google Antigravity IDE'),
+    path.join(programFiles, 'AntigravityIDE'),
+    path.join(programFiles, 'Antigravity IDE'),
+    path.join(programFiles, 'Google', 'AntigravityIDE'),
+    path.join(programFiles, 'Google', 'Antigravity IDE'),
+    path.join(programFilesX86, 'AntigravityIDE'),
+    path.join(programFilesX86, 'Antigravity IDE'),
   ];
-  for (const p of candidates) {
-    if (p && fs.existsSync(p)) return p;
+  for (const folder of ideFolderCandidates) {
+    const exe = findIdeExeInFolder(folder);
+    if (exe) return exe;
   }
 
-  // Start Menu .lnk lookup
+  // 2) Scan %LOCALAPPDATA%\Programs and Program Files for any folder matching
+  //    /antigravity.*ide/i — catches future naming variants.
+  const programsRoots = [
+    path.join(localAppData, 'Programs'),
+    programFiles,
+    programFilesX86,
+    path.join(programFiles, 'Google'),
+    path.join(programFilesX86, 'Google'),
+  ];
+  for (const root of programsRoots) {
+    try {
+      if (!fs.existsSync(root)) continue;
+      const subs = fs.readdirSync(root, { withFileTypes: true });
+      for (const sub of subs) {
+        if (!sub.isDirectory()) continue;
+        if (/antigravity.*ide/i.test(sub.name)) {
+          const exe = findIdeExeInFolder(path.join(root, sub.name));
+          if (exe) return exe;
+        }
+      }
+    } catch { /* root not accessible */ }
+  }
+
+  // 3) Start Menu .lnk lookup — prefer shortcuts whose name OR target mentions "IDE"
   const startMenuDirs = [
     path.join(process.env.APPDATA || '', 'Microsoft', 'Windows', 'Start Menu', 'Programs'),
     'C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs',
   ];
+  let legacyShortcutHit: string | null = null;
   for (const menuDir of startMenuDirs) {
     try {
       if (!fs.existsSync(menuDir)) continue;
@@ -307,21 +352,54 @@ export function findAntigravity(): string | null {
           if (entry.isDirectory()) {
             const found = walk(fullPath);
             if (found) return found;
-          } else if (
-            entry.name.toLowerCase().includes('antigravity') &&
-            entry.name.endsWith('.lnk')
-          ) {
-            const target = readLnkTarget(fullPath);
-            if (target && target.toLowerCase().endsWith('antigravity.exe') && fs.existsSync(target)) {
-              return target;
-            }
+            continue;
           }
+          if (!entry.name.toLowerCase().endsWith('.lnk')) continue;
+          if (!/antigravity/i.test(entry.name)) continue;
+          const target = readLnkTarget(fullPath);
+          if (!target || !fs.existsSync(target)) continue;
+          if (!/antigravity[^\\\/]*\.exe$/i.test(target)) continue;
+          // Prefer IDE shortcuts; remember legacy as last resort
+          if (/ide/i.test(entry.name) || /ide/i.test(target)) return target;
+          if (!legacyShortcutHit) legacyShortcutHit = target;
         }
         return null;
       };
       const found = walk(menuDir);
       if (found) return found;
     } catch { /* menu dir not accessible */ }
+  }
+
+  // 4) Legacy Antigravity\Antigravity.exe (pre-2.0 single-product install).
+  //    On 2.0+ this is the Agent chat app, not an IDE — but still works for users
+  //    who haven't received the 2.0 update yet.
+  const legacyCandidates = [
+    path.join(localAppData, 'Programs', 'Antigravity', 'Antigravity.exe'),
+    path.join(localAppData, 'Programs', 'antigravity', 'Antigravity.exe'),
+    path.join(localAppData, 'Programs', 'Google Antigravity', 'Antigravity.exe'),
+    path.join(programFiles, 'Antigravity', 'Antigravity.exe'),
+    path.join(programFiles, 'Google Antigravity', 'Antigravity.exe'),
+    path.join(programFiles, 'Google', 'Antigravity', 'Antigravity.exe'),
+    'C:\\Program Files\\Antigravity\\Antigravity.exe',
+    'C:\\Program Files (x86)\\Antigravity\\Antigravity.exe',
+  ];
+  for (const p of legacyCandidates) {
+    if (p && fs.existsSync(p)) return p;
+  }
+  if (legacyShortcutHit) return legacyShortcutHit;
+
+  // 5) PATH lookup — last resort. Old `antigravity` CLI, plus possible new `antigravity-ide`.
+  for (const cli of ['antigravity-ide', 'antigravity']) {
+    try {
+      const output = execFileSync('cmd.exe', ['/c', `${cli} --version`], {
+        timeout: 5000,
+        windowsHide: true,
+        encoding: 'utf8',
+        stdio: ['pipe', 'pipe', 'pipe'],
+      });
+      const ver = output.trim().split('\n')[0]?.trim();
+      if (ver && /^\d+\.\d+/.test(ver)) return cli;
+    } catch { /* not in PATH */ }
   }
 
   return null;

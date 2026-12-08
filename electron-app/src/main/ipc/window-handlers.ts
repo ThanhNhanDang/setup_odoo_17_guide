@@ -72,16 +72,23 @@ export function registerWindowHandlers(ctx: IpcContext): void {
       }
       if (!idePath) return { ok: false, msg: `${ideLabel} not found` };
 
-      // When detection returns a CLI alias (e.g. 'code' or 'antigravity'),
-      // resolve it to the actual .exe. Shell.Application needs an executable.
-      if (idePath === cliName) {
+      // When detection returns a CLI alias (e.g. 'code', 'antigravity', 'antigravity-ide'),
+      // resolve it to the actual .exe. Shell.Application needs an executable path.
+      // A return value is treated as an alias when it has no path separator AND no .exe extension.
+      const isAlias = !!idePath && !/[\\/]/.test(idePath) && !/\.exe$/i.test(idePath);
+      if (isAlias) {
+        const aliasCli = idePath as string;
         try {
-          const where = execFileSync('cmd.exe', ['/c', `where ${cliName}`], {
+          const where = execFileSync('cmd.exe', ['/c', `where ${aliasCli}`], {
             timeout: 5000, windowsHide: true, encoding: 'utf8',
             stdio: ['pipe', 'pipe', 'pipe'],
           });
           const lines = where.trim().split(/\r?\n/).map(l => l.trim()).filter(Boolean);
-          const exeLine = lines.find(l => l.toLowerCase().endsWith(exeBaseName.toLowerCase()));
+          // Prefer an .exe whose name matches the IDE family (antigravity*.exe or Code.exe)
+          const exeMatcher = ide === 'antigravity'
+            ? /antigravity[^\\\/]*\.exe$/i
+            : new RegExp(`${exeBaseName.replace(/\./g, '\\.')}$`, 'i');
+          const exeLine = lines.find(l => exeMatcher.test(l));
           if (exeLine && existsSync(exeLine)) {
             idePath = exeLine;
           } else {

@@ -478,6 +478,49 @@ http {
 // Start / Reload / Stop Nginx
 // ---------------------------------------------------------------------------
 
+/**
+ * Return the PIDs of running nginx.exe processes launched from the given exe
+ * (or its directory). Matching by executable path avoids touching any unrelated
+ * nginx a user might run outside this app.
+ *
+ * cmd.exe-safe: the PowerShell invocation uses ONLY an outer double-quote pair
+ * and single quotes inside, so it passes through `exec(shell:'cmd.exe')` intact.
+ */
+export async function nginxPidsByPath(nginxExe: string): Promise<string[]> {
+  const target = nginxExe.replace(/\//g, '\\').toLowerCase();
+  const targetDir = path.dirname(target);
+  const ps =
+    `powershell -NoProfile -Command "Get-CimInstance Win32_Process | ` +
+    `Where-Object { $_.Name -eq 'nginx.exe' } | ` +
+    `ForEach-Object { $_.ProcessId.ToString() + '=' + $_.ExecutablePath }"`;
+  try {
+    const { output } = await runCmd(ps);
+    const pids: string[] = [];
+    for (const line of output.split('\n').map(l => l.trim()).filter(Boolean)) {
+      const idx = line.indexOf('=');
+      if (idx < 0) continue;
+      const pid = line.slice(0, idx).trim();
+      const exePath = line.slice(idx + 1).trim().replace(/\//g, '\\').toLowerCase();
+      if (!/^\d+$/.test(pid)) continue;
+      if (exePath === target || exePath.startsWith(targetDir + '\\')) pids.push(pid);
+    }
+    return pids;
+  } catch {
+    return [];
+  }
+}
+
+/** Force-kill every nginx.exe launched from this app's nginx dir. Returns count killed. */
+export async function killNginx(baseDir: string, logger?: LoggerService): Promise<number> {
+  const nginxExe = getNginxExe(baseDir);
+  const pids = await nginxPidsByPath(nginxExe);
+  for (const pid of pids) {
+    try { await runCmd(`taskkill /F /PID ${pid}`); } catch { /* already gone */ }
+  }
+  if (pids.length && logger) logger.log(`  > Nginx: force-killed ${pids.length} process(es).`);
+  return pids.length;
+}
+
 export async function startNginx(baseDir: string, logger: LoggerService): Promise<boolean> {
   const nginxExe = getNginxExe(baseDir);
   const nginxRoot = path.dirname(nginxExe);
@@ -487,14 +530,26 @@ export async function startNginx(baseDir: string, logger: LoggerService): Promis
     return false;
   }
 
-  // Try reload first (if already running)
-  const { code: reloadCode } = await runCmd(`"${nginxExe}" -s reload`, nginxRoot);
-  if (reloadCode === 0) {
-    logger.log('  > Nginx reloaded with new config.');
-    return true;
+  // If any nginx from this dir is already running, try to reload it in place.
+  // Only fall through to a fresh start when there is NO live master to reload,
+  // or when reload fails (stale pid file) -- in which case we first sweep every
+  // stale master so we never accumulate duplicates (root cause of the leak).
+  const running = await nginxPidsByPath(nginxExe);
+  if (running.length > 0) {
+    const { code: reloadCode } = await runCmd(`"${nginxExe}" -s reload`, nginxRoot);
+    if (reloadCode === 0 && running.length === 1) {
+      logger.log('  > Nginx reloaded with new config.');
+      return true;
+    }
+    // Reload failed or duplicates exist -> collapse to a single fresh master.
+    logger.log(`  > Nginx: cleaning ${running.length} stale/duplicate process(es) before restart.`);
+    for (const pid of running) {
+      try { await runCmd(`taskkill /F /PID ${pid}`); } catch { /* already gone */ }
+    }
+    await new Promise(resolve => setTimeout(resolve, 500));
   }
 
-  // Start fresh
+  // Start exactly one master.
   logger.log('  > Starting Nginx...');
   const { exec: execChild } = require('child_process');
   execChild(`"${nginxExe}"`, {
@@ -509,8 +564,15 @@ export async function startNginx(baseDir: string, logger: LoggerService): Promis
 
 export async function stopNginx(baseDir: string, logger: LoggerService): Promise<void> {
   const nginxExe = getNginxExe(baseDir);
-  if (fs.existsSync(nginxExe)) {
-    await runCmd(`"${nginxExe}" -s quit`, path.dirname(nginxExe));
-    logger.log('  > Nginx stopped.');
-  }
+  if (!fs.existsSync(nginxExe)) return;
+  const nginxRoot = path.dirname(nginxExe);
+
+  // Graceful quit first...
+  await runCmd(`"${nginxExe}" -s quit`, nginxRoot);
+  await new Promise(resolve => setTimeout(resolve, 800));
+
+  // ...then force-kill any survivors (Windows `-s quit` is unreliable when the
+  // pid file is stale, which is exactly how masters used to pile up).
+  const killed = await killNginx(baseDir);
+  logger.log(`  > Nginx stopped${killed ? ` (force-killed ${killed} survivor(s))` : ''}.`);
 }
