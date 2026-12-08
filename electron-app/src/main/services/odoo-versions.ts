@@ -2,7 +2,7 @@
 // Odoo Version Registry — single source of truth for version-specific config
 // ---------------------------------------------------------------------------
 
-export type OdooVersionKey = '15' | '17' | '18' | '19';
+export type OdooVersionKey = '15' | '17' | '18' | '19' | '20';
 
 export interface OdooVersionConfig {
   readonly key: OdooVersionKey;
@@ -181,11 +181,34 @@ export const ODOO_VERSIONS: Readonly<Record<OdooVersionKey, OdooVersionConfig>> 
     color: '#22c55e',   // green
     extraPipPackages: [...COMMON_EXTRA_PACKAGES, ...GEVENT_PACKAGES],
   },
+  // Odoo 20 (branch 20.0): release.py → Python 3.12–3.14, PostgreSQL >= 16.
+  // requirements.txt is the 19.0 set minus pre-3.12 pins; gevent still excluded on win32.
+  '20': {
+    key: '20',
+    label: 'Odoo 20',
+    settingsLabel: 'Odoo 20 (Python 3.12, PG 16 + pgvector)',
+    branch: '20.0',
+    pythonVersion: 'Python 3.12',
+    pythonUrl: 'https://www.python.org/ftp/python/3.12.7/python-3.12.7-amd64.exe',
+    pythonVersionPrefix: '3.12',
+    pythonDirName: 'Python312',
+    postgresVersion: '16',
+    postgresUrl: 'https://get.enterprisedb.com/postgresql/postgresql-16.6-1-windows-x64.exe',
+    postgresDockerImage: 'pgvector/pgvector:pg16',
+    pgvector: true,
+    pgvectorUrl: 'https://github.com/portalcorp/pgvector_compiled/releases/download/v0.16.105/pgvector-x86_64-pc-windows-msvc-pg16.zip',
+    baseDirSuffix: 'odoo_20_base',
+    defaultProjectsSubdir: 'odoo20',
+    domainSuffix: 'odoo20.local',
+    defaultDbPort: '5420',
+    color: '#ef4444',   // red
+    extraPipPackages: [...COMMON_EXTRA_PACKAGES, ...GEVENT_PACKAGES],
+  },
 };
 
 export const DEFAULT_ODOO_VERSION: OdooVersionKey = '17';
 
-export const ALL_VERSIONS: readonly OdooVersionKey[] = ['15', '17', '18', '19'];
+export const ALL_VERSIONS: readonly OdooVersionKey[] = ['15', '17', '18', '19', '20'];
 
 /**
  * PostgreSQL versions to scan when detecting native installs.

@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-Desktop Electron app for one-click Odoo (15/17/18/19) installation and project management on Windows. Supports multiple Odoo versions via a version registry pattern. Native desktop app using IPC communication (no HTTP server).
+Desktop Electron app for one-click Odoo (15/17/18/19/20) installation and project management on Windows. Supports multiple Odoo versions via a version registry pattern. Native desktop app using IPC communication (no HTTP server).
 
 **Platform**: Windows only
 **Language**: TypeScript (main/preload) + Vanilla JS (renderer)
