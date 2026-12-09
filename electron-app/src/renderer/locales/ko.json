@@ -306,6 +306,7 @@
     "dropping": "삭제 중...",
     "stepTerminating": "연결 종료 중...",
     "stepDropping": "데이터베이스 삭제 중...",
+    "stepRemovingFilestore": "파일스토어 삭제 중...",
     "stepConfiguringAdmin": "관리자 설정 중...",
     "interrupted": "중단됨",
     "dismiss": "닫기",

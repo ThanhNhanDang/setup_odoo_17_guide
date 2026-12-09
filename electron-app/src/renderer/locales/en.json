@@ -307,6 +307,7 @@
     "dropping": "Dropping...",
     "stepTerminating": "Terminating connections...",
     "stepDropping": "Dropping database...",
+    "stepRemovingFilestore": "Removing filestore...",
     "stepConfiguringAdmin": "Configuring admin...",
     "interrupted": "Interrupted",
     "dismiss": "Dismiss",

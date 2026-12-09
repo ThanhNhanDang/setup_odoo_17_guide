@@ -470,6 +470,25 @@ export function registerDbHandlers(ctx: IpcContext): void {
           return;
         }
 
+        // Step 3: Remove filestore (<data_dir>/filestore/<dbName>) — Odoo's own
+        // drop does this, but dropdb only removes the PG database.
+        job.step = 'removing_filestore';
+        emitDbProgress(data.projectName, 'db-job-progress', {
+          type: 'drop', dbName, step: 'removing_filestore', status: 'running',
+          elapsed: Date.now() - job.startTime, progress: 90,
+        });
+        const dataDir = dbConf.dataDir || path.join(projectsDir, data.projectName, 'data');
+        const filestoreRoot = path.resolve(dataDir, 'filestore');
+        const filestoreDir = path.resolve(filestoreRoot, dbName);
+        if (filestoreDir.startsWith(filestoreRoot + path.sep) && fs.existsSync(filestoreDir)) {
+          try {
+            await fs.promises.rm(filestoreDir, { recursive: true, force: true });
+            ctx.logger.log(`[monitor] Filestore removed: ${filestoreDir}`);
+          } catch (e) {
+            ctx.logger.log(`[monitor] Filestore remove failed (${filestoreDir}): ${e}`);
+          }
+        }
+
         // Done
         job.status = 'done'; job.step = 'done';
         ctx.logger.log(`[monitor] Database dropped: ${dbName}`);

@@ -131,6 +131,9 @@ function createWindow(): void {
       nginxCheckInterval = setInterval(() => autoStartNginx(), 60_000);
     }, 5000);
 
+    // One-time migration: remove filestores of databases dropped by older versions
+    setTimeout(() => { runFilestoreCleanup().catch(() => {}); }, 15000);
+
     // Initialize telemetry & track app launch
     initTelemetry().catch(() => {});
     trackEvent('APP_LAUNCHED', { app_version: app.getVersion() }).catch(() => {});
@@ -191,6 +194,29 @@ function createTray(): void {
 }
 
 /** Auto-start Nginx on app launch if installed but not running */
+/**
+ * Remove orphan filestores (DB already dropped) across all projects.
+ * Removed paths are appended to <userData>/filestore-cleanup.log.
+ */
+async function runFilestoreCleanup(): Promise<void> {
+  const { cleanupOrphanFilestores } = require('./services/filestore-cleanup');
+  const { getDefaultProjectsDir } = require('./services/config');
+  const { ALL_VERSIONS } = require('./services/odoo-versions');
+  const userData = app.getPath('userData');
+
+  const projectsDirs: string[] = ALL_VERSIONS.map((v: string) => getDefaultProjectsDir(v));
+  try {
+    const raw = JSON.parse(fs.readFileSync(path.join(userData, 'user-settings.json'), 'utf8'));
+    if (raw.projectsDir) projectsDirs.push(raw.projectsDir);
+  } catch { /* no settings yet */ }
+
+  const logFile = path.join(userData, 'filestore-cleanup.log');
+  const log = (msg: string) => {
+    try { fs.appendFileSync(logFile, `${new Date().toISOString()} ${msg}\n`, 'utf8'); } catch { /* ignore */ }
+  };
+  await cleanupOrphanFilestores(projectsDirs, path.join(userData, 'filestore-cleanup.json'), log);
+}
+
 async function autoStartNginx(): Promise<void> {
   try {
     const settingsFile = path.join(app.getPath('userData'), 'user-settings.json');

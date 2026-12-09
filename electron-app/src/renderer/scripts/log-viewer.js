@@ -864,6 +864,7 @@ const stepLabels = {
   preparing: () => ti('monitor.restoring'),
   terminating_connections: () => ti('monitor.stepTerminating'),
   dropping_db: () => ti('monitor.stepDropping'),
+  removing_filestore: () => ti('monitor.stepRemovingFilestore'),
   interrupted: () => ti('monitor.interrupted'),
   done: () => ti('monitor.done'),
   error: () => ti('monitor.error'),

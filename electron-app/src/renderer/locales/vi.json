@@ -306,6 +306,7 @@
     "dropping": "Đang xóa...",
     "stepTerminating": "Đang ngắt kết nối...",
     "stepDropping": "Đang xóa cơ sở dữ liệu...",
+    "stepRemovingFilestore": "Đang xóa filestore...",
     "stepConfiguringAdmin": "Cấu hình admin...",
     "interrupted": "Bị gián đoạn",
     "dismiss": "Bỏ qua",
